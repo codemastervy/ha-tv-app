@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.http.SslError
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -16,6 +17,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowManager
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -47,6 +49,8 @@ class MainActivity : ComponentActivity() {
     private var loadFailed = false   // current dashboard load hit a main-frame error
     private var errored = false      // "Reconnecting…" is showing and the 10 s retry is armed
     private var loginBlocked = false // HA showed its login page: token is bad, stop retrying
+
+    private var setupWaiting = false // the token was rejected while another app was in front
 
     private val longPressOk = Runnable { if (keys.onLongPressTimer()) openSetup() }
     private val retry = Runnable { if (errored && !loginBlocked) startLoad() }
@@ -97,10 +101,12 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         if (!::web.isInitialized) return
+        if (!settings.isConfigured) { finish(); return }   // token was reset and setup left with Back
         AppState.dashboardVisible = true
         web.onResume()
         // Keep the page alive across Home/return; only reload if settings changed or it errored.
         if (settings.version != loadedVersion) startLoad()
+        else if (setupWaiting) { setupWaiting = false; openSetup() }
     }
 
     override fun onStop() {
@@ -181,10 +187,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun showReconnecting() {
+    private fun showReconnecting(text: String = "Reconnecting to Home Assistant…") {
         if (loginBlocked) return
         errored = true
-        message.text = "Reconnecting to Home Assistant…"
+        message.text = text
         message.visibility = View.VISIBLE
         main.removeCallbacks(retry)
         main.postDelayed(retry, 10_000)
@@ -206,7 +212,10 @@ class MainActivity : ComponentActivity() {
         web.loadDataWithBaseURL(null, Js.BLANK_PAGE, "text/html", "utf-8", null)
         message.text = "Home Assistant didn't accept the saved token.\n\nOpening setup…"
         message.visibility = View.VISIBLE
-        main.postDelayed({ openSetup() }, 4_000)
+        main.postDelayed({
+            // Never jump in front of whatever is being watched.
+            if (AppState.dashboardVisible) openSetup() else setupWaiting = true
+        }, 4_000)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -264,9 +273,21 @@ class MainActivity : ComponentActivity() {
                 showReconnecting()
             }
 
+            override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                handler.cancel()
+                if (Urls.sameOrigin(error.url, this@MainActivity.settings.baseUrl)) {
+                    L.w("Certificate not trusted: ${error.primaryError}")
+                    loadFailed = true
+                    showReconnecting("This TV doesn't trust Home Assistant's certificate.\n\n" +
+                        "Use the http:// address in setup (hold OK), or a certificate from a public authority.")
+                }
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 // Stay on Home Assistant; ignore links that would leave it (no browser on the TV path).
-                return request.url.host != Urls.host(this@MainActivity.settings.baseUrl)
+                val url = request.url
+                return if (request.isForMainFrame) !Urls.sameOrigin(url.toString(), this@MainActivity.settings.baseUrl)
+                else url.scheme !in setOf("http", "https", "about", "blob", "data")
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {

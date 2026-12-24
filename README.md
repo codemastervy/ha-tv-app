@@ -57,16 +57,18 @@ On the HA TV setup screen:
 
 | Field | Example | Notes |
 |---|---|---|
-| URL | `http://homeassistant.local:8123` | Your HA address as seen from the TV (often `http://<HA-IP>:8123`) |
+| URL | `http://homeassistant.local:8123` | Typing only `192.168.1.5` is enough. Your HA address as seen from the TV (often `http://<HA-IP>:8123`) |
 | Dashboard path | `/lovelace/0?kiosk` | Empty = default dashboard |
 | Token | (the long-lived token) | Stored encrypted; never shown again |
-| Person / doorbell sensor | `binary_sensor.front_door_person` | Use **Choose…** to pick from a list. Empty = no pop-up |
+| Person sensor and doorbell button | `binary_sensor.front_door_person, event.front_door_ring` | One or more. Use **Choose…** to pick from a list. Empty = no pop-up |
 | Camera to show | `camera.front_door` | Use **Choose…** |
 | Pop-up title | Someone at the door | |
 | Auto-close after (s) | 30 | 5-600 |
 | New visit after quiet (s) | 60 | See "How the pop-up decides" |
 
 Press **Test connection**, then **Save & open dashboard**.
+
+**Test pop-up** shows the real pop-up with the saved settings, so you don't have to walk to the door.
 
 Tips for the remote: arrows always move between fields; press OK on a field to type; the
 keyboard's ✓ / Enter closes it.
@@ -78,6 +80,8 @@ Back to setup later: hold OK for 5 seconds on the dashboard, or press the remote
 - One pop-up per visit. Person sensors flicker on/off every few seconds while someone stands at
   the door, so a visit only ends after the sensor has stayed off for the "quiet" time (default 60 s).
   Set it to 0 to show on every off→on.
+- Several sensors at the same door count as one visit. A doorbell button (`event.*`) always shows the pop-up when
+  pressed, also when the person sensor already did. A press from while the TV was off is not shown later.
 - If the sensor is already on when the TV starts, no pop-up (no stale alerts).
 - No pop-up while HA TV itself is on screen, or while the TV screen is off.
 - The pop-up shows within about 0.2 s of the sensor turning on; the live picture follows as soon
@@ -92,7 +96,8 @@ Settings, token and the pop-up permission are kept.
 
 ## Reset the token / change settings
 
-Hold OK 5 s on the dashboard (or press Menu) → **Reset token** (press twice to confirm).
+Hold OK 5 s on the dashboard (or press Menu) → **Reset token** (press twice to confirm). This also wipes the copy the
+dashboard page keeps.
 Also revoke the token in HA (profile → Security) if the TV is leaving the house.
 
 ## Grant the pop-up permission again
@@ -145,7 +150,7 @@ Debug builds only, to test the pop-up without walking to the door (same code pat
   logs strip tokens, `?token=` values and anything that looks like a JWT.
 - `allowBackup` is off, so the token isn't copied into cloud backups.
 - The app connects only to the Home Assistant URL you enter. No other network traffic.
-- Anyone with the TV remote can see your dashboard. Use an HA user with only the access the TV needs.
+- Anyone with the TV remote can see your dashboard. Use a separate HA user for the TV. It doesn't have to be an administrator.
 
 ## Known limits
 
@@ -159,4 +164,7 @@ Debug builds only, to test the pop-up without walking to the door (same code pat
 - YouTube refuses to run on the Android TV emulator, so "pop-up over a playing video" can only be
   tested on a real TV.
 - Back always goes to the page as Escape; whether that closes something depends on your dashboard.
+- If Home Assistant rejects the token, HA TV stops trying (each try would count as a failed login). Save setup again with a
+  new token.
+- An `https://` address needs a certificate the TV trusts; self-signed ones don't work.
 - Long-lived tokens don't expire. Revoke it in HA if you stop using the app.
