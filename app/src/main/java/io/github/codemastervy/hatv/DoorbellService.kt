@@ -27,6 +27,7 @@ import androidx.core.content.ContextCompat
 class DoorbellService : Service(), HaConnection.Listener {
     private val main = Handler(Looper.getMainLooper())
     private val gate = DetectionGate()
+    private var sensors = DoorSensors(gate)
     private lateinit var settings: HaSettings
     private lateinit var overlay: DoorOverlay
     private var connection: HaConnection? = null
@@ -63,6 +64,7 @@ class DoorbellService : Service(), HaConnection.Listener {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // intent == null means Android restarted us after a kill (START_STICKY).
         if (intent?.action == ACTION_RESTART || connection == null) restartConnection()
+        if (intent?.action == ACTION_TEST && popup != null) showPopup()
         return START_STICKY
     }
 
@@ -88,8 +90,9 @@ class DoorbellService : Service(), HaConnection.Listener {
             stopSelf(); return
         }
         popup = config
+        sensors = DoorSensors(gate)
         gate.quietMs = config.quietSeconds * 1000L
-        connection = HaConnection(settings.baseUrl, token, config.personEntity, config.cameraEntity, this)
+        connection = HaConnection(settings.baseUrl, token, config.sensors, config.cameraEntity, this)
             .also { it.start() }
     }
 
@@ -97,30 +100,37 @@ class DoorbellService : Service(), HaConnection.Listener {
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text))
     }
 
-    override fun onPersonState(state: String) = handlePersonState(state, "Home Assistant")
+    override fun onSensorStates(states: Map<String, String>, live: Boolean) = handleStates(states, live, "Home Assistant")
 
-    override fun onCameraToken(accessToken: String?) {
+    override fun onCameraToken(accessToken: String) {
+        if (accessToken == cameraToken) return           // e.g. only another attribute changed: keep the picture running
         cameraToken = accessToken
-        if (accessToken != null) overlay.updateStream(streamUrl(accessToken))
+        overlay.updateStream(streamUrl(accessToken))
     }
 
     /** The ONE path for both real and debug detections. */
-    private fun handlePersonState(state: String, source: String) {
-        L.i("Person sensor -> $state (from $source)")
-        if (!gate.onPersonState(state, SystemClock.elapsedRealtime())) return
-        val config = popup ?: return
+    private fun handleStates(states: Map<String, String>, live: Boolean, source: String) {
+        L.i("Door sensors -> $states (from $source)")
+        if (!sensors.onStates(states, live, SystemClock.elapsedRealtime())) return
         when {
             AppState.dashboardVisible -> L.i("Dashboard is in front; it has its own alert, no pop-up")
-            !Settings.canDrawOverlays(this) -> L.w("Overlay permission missing; cannot show pop-up")
             !getSystemService(PowerManager::class.java).isInteractive -> L.i("Screen is off; no pop-up")
-            else -> {
-                L.i("Showing front-door pop-up")
-                overlay.show(
-                    settings.baseUrl, config.title, config.autoCloseSeconds,
-                    cameraToken?.let(::streamUrl),
-                    if (config.cameraEntity.isBlank()) "No camera set in HA TV setup" else "Connecting to camera…",
-                )
-            }
+            else -> showPopup()
+        }
+    }
+
+    private fun showPopup() {
+        val config = popup ?: return
+        if (!Settings.canDrawOverlays(this)) { L.w("Overlay permission missing; cannot show pop-up"); return }
+        L.i("Showing front-door pop-up")
+        try {
+            overlay.show(
+                settings.baseUrl, config.title, config.autoCloseSeconds,
+                cameraToken?.let(::streamUrl),
+                if (config.cameraEntity.isBlank()) "No camera set in HA TV setup" else "Connecting to camera…",
+            )
+        } catch (e: Exception) {
+            L.w("Could not show the pop-up", e)          // e.g. the TV is updating its WebView right now
         }
     }
 
@@ -139,15 +149,15 @@ class DoorbellService : Service(), HaConnection.Listener {
      * Debug builds only:
      *   adb shell am broadcast -a io.github.codemastervy.hatv.DEBUG_DOORBELL        -> a detection blip ("on" then "off")
      *   adb shell am broadcast -a io.github.codemastervy.hatv.DEBUG_DOORBELL_RESET  -> forget the current visit
-     * Both go through handlePersonState(), the same code path as a real detection.
+     * Both go through handleStates(), the same code path as a real detection.
      */
     private fun registerDebugReceiver() {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.action) {
                     ACTION_DEBUG_ON -> {
-                        handlePersonState("on", "debug broadcast")
-                        handlePersonState("off", "debug broadcast")
+                        handleStates(mapOf(DEBUG_SENSOR to "on"), true, "debug broadcast")
+                        handleStates(mapOf(DEBUG_SENSOR to "off"), true, "debug broadcast")
                     }
                     ACTION_DEBUG_RESET -> { gate.reset(); L.i("Debug: visit reset") }
                 }
@@ -181,11 +191,15 @@ class DoorbellService : Service(), HaConnection.Listener {
         private const val CHANNEL_ID = "front_door"
         private const val NOTIFICATION_ID = 1
         const val ACTION_RESTART = "io.github.codemastervy.hatv.RESTART"
+        private const val ACTION_TEST = "io.github.codemastervy.hatv.TEST"
+        private const val DEBUG_SENSOR = "binary_sensor.debug"
         const val ACTION_DEBUG_ON = "io.github.codemastervy.hatv.DEBUG_DOORBELL"
         const val ACTION_DEBUG_RESET = "io.github.codemastervy.hatv.DEBUG_DOORBELL_RESET"
 
         fun start(ctx: Context) = launch(ctx, null)
         fun restart(ctx: Context) = launch(ctx, ACTION_RESTART)
+        /** Shows the pop-up with the saved settings, for the setup screen. */
+        fun test(ctx: Context) = launch(ctx, ACTION_TEST)
         fun stop(ctx: Context) { ctx.stopService(Intent(ctx, DoorbellService::class.java)) }
 
         private fun launch(ctx: Context, action: String?) {

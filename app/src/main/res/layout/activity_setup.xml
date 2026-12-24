@@ -112,13 +112,25 @@
                             android:text="Reset token" />
                     </LinearLayout>
 
-                    <Button
-                        android:id="@+id/save"
-                        style="@style/SetupButton"
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
                         android:layout_marginTop="14dp"
-                        android:nextFocusUp="@+id/test"
-                        android:nextFocusRight="@+id/quiet"
-                        android:text="Save &amp; open dashboard" />
+                        android:orientation="horizontal">
+                        <Button
+                            android:id="@+id/save"
+                            style="@style/SetupButton"
+                            android:nextFocusUp="@+id/test"
+                            android:nextFocusRight="@+id/test_popup"
+                            android:text="Save &amp; open dashboard" />
+                        <Button
+                            android:id="@+id/test_popup"
+                            style="@style/SetupButton"
+                            android:nextFocusUp="@+id/reset"
+                            android:nextFocusLeft="@+id/save"
+                            android:nextFocusRight="@+id/quiet"
+                            android:text="Test pop-up" />
+                    </LinearLayout>
                 </LinearLayout>
 
                 <!-- RIGHT: pop-up -->
@@ -130,7 +142,7 @@
 
                     <TextView style="@style/SetupHeader" android:text="Door pop-up (optional)" />
 
-                    <TextView style="@style/SetupLabel" android:text="Person / doorbell sensor (empty = pop-up off)" />
+                    <TextView style="@style/SetupLabel" android:text="Person sensor and doorbell button (empty = pop-up off)" />
                     <LinearLayout style="@style/SetupRow">
                         <EditText
                             android:id="@+id/person"
