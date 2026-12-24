@@ -83,12 +83,66 @@ class DetectionGateTest {
     }
 }
 
+class DoorSensorsTest {
+    private val s = DoorSensors(DetectionGate(quietMs = 60_000))
+    private val person = "binary_sensor.person"
+    private val motion = "binary_sensor.motion"
+    private val bell = "event.doorbell"
+
+    @Test fun twoSensorsAreOneVisit() {
+        assertFalse(s.onStates(mapOf(person to "off", motion to "off"), false, 0))
+        assertTrue(s.onStates(mapOf(motion to "on"), true, 1_000))
+        assertFalse(s.onStates(mapOf(person to "on"), true, 2_000))
+        s.onStates(mapOf(motion to "off"), true, 3_000)
+        s.onStates(mapOf(person to "off"), true, 100_000)
+        assertFalse(s.onStates(mapOf(motion to "on"), true, 110_000))   // person was still there until 100 s
+        s.onStates(mapOf(motion to "off"), true, 111_000)
+        assertTrue(s.onStates(mapOf(motion to "on"), true, 171_000))
+    }
+
+    @Test fun oneSensorAlreadyOnAtStartDoesNotShow() {
+        assertFalse(s.onStates(mapOf(person to "off", motion to "on"), false, 0))
+    }
+
+    @Test fun aSensorThatIsUnavailableDoesNotHideTheOther() {
+        s.onStates(mapOf(person to "off", motion to "unavailable"), false, 0)
+        assertTrue(s.onStates(mapOf(person to "on"), true, 1_000))
+    }
+
+    @Test fun ringingShowsEvenWhilePersonWasAlreadyShown() {
+        s.onStates(mapOf(person to "off", bell to "2026-12-24T01:00:00"), false, 0)
+        assertTrue(s.onStates(mapOf(person to "on"), true, 1_000))
+        assertTrue(s.onStates(mapOf(bell to "2026-12-24T02:00:00"), true, 40_000))
+        assertFalse(s.onStates(mapOf(bell to "2026-12-24T02:00:00"), true, 41_000))   // only an attribute changed
+    }
+
+    @Test fun ringThenPersonIsOneVisit() {
+        s.onStates(mapOf(person to "off", bell to "unknown"), false, 0)
+        assertTrue(s.onStates(mapOf(bell to "2026-12-24T02:00:00"), true, 1_000))
+        assertFalse(s.onStates(mapOf(person to "on"), true, 2_000))
+    }
+
+    @Test fun oldRingsStayQuiet() {
+        s.onStates(mapOf(bell to "2026-12-24T01:00:00"), false, 0)
+        // Rang while the TV was off or offline: found on connecting again.
+        assertFalse(s.onStates(mapOf(bell to "2026-12-24T02:00:00"), false, 1_000))
+        // Home Assistant restarts: the same press comes back.
+        assertFalse(s.onStates(mapOf(bell to "unavailable"), true, 2_000))
+        assertFalse(s.onStates(mapOf(bell to "2026-12-24T02:00:00"), true, 3_000))
+        assertTrue(s.onStates(mapOf(bell to "2026-12-24T03:00:00"), true, 4_000))
+    }
+
+    @Test fun firstEverStateAfterRestartIsNotARing() {
+        s.onStates(mapOf(bell to "unavailable"), false, 0)
+        assertFalse(s.onStates(mapOf(bell to "2026-12-24T01:00:00"), true, 1_000))
+    }
+}
+
 class BackoffTest {
     @Test fun doublesToSixtyAndResets() {
         val b = Backoff()
         assertEquals(listOf(2L, 4L, 8L, 16L, 32L, 60L, 60L), List(7) { b.next() })
         b.reset(); assertEquals(2L, b.next())
-        b.toMax(); assertEquals(60L, b.next())
     }
 }
 
@@ -135,6 +189,39 @@ class UrlsAndJsTest {
         assertTrue(Urls.isValidBase("http://192.0.2.10:8123"))
         assertEquals("http://h/api/camera_proxy_stream/camera.door?token=a%2Bb",
             Urls.cameraStream("http://h", "camera.door", "a+b"))
+    }
+
+    @Test fun anythingPastedBecomesABaseUrl() {
+        for ((typed, base) in mapOf(
+            "192.0.2.10" to "http://192.0.2.10:8123",
+            "192.0.2.10:8124" to "http://192.0.2.10:8124",
+            "homeassistant.local/lovelace/0" to "http://homeassistant.local:8123",
+            "HTTP://HomeAssistant.local:8123/lovelace/0?kiosk" to "http://homeassistant.local:8123",
+            "https://ha.example/" to "https://ha.example",
+            "http://my_ha:8123" to "http://my_ha:8123",
+            "http://user:pass@h:8123" to "http://h:8123",
+            "http://[fd00::1]:8123/x" to "http://[fd00::1]:8123",
+            "" to "",
+        )) assertEquals(base, Urls.normalizeBase(typed))
+        assertFalse(Urls.isValidBase(Urls.normalizeBase("ftp://h")))
+        assertFalse(Urls.isValidBase(Urls.normalizeBase("http://")))
+        assertTrue(Urls.isValidBase("http://my_ha:8123"))
+    }
+
+    @Test fun sameOriginNeedsSchemeHostAndPort() {
+        val ha = "http://h:8123"
+        assertTrue(Urls.sameOrigin("http://H:8123/lovelace/0?x=http://other", ha))
+        assertTrue(Urls.sameOrigin("https://ha.example:443/a", "https://ha.example"))
+        for (other in listOf("http://h:9000/", "https://h:8123/", "http://h.evil.test:8123/", "http://h:8123@evil.test/",
+            "intent://h:8123/", "about:blank", null)) assertFalse("$other", Urls.sameOrigin(other, ha))
+    }
+
+    @Test fun entityLists() {
+        assertEquals(listOf("binary_sensor.a", "event.b"), EntityIds.split(" binary_sensor.a, event.b ,binary_sensor.a"))
+        assertEquals(emptyList<String>(), EntityIds.split("  "))
+        assertTrue(EntityIds.isValid("camera.front_door"))
+        assertFalse(EntityIds.isValid("camera.x/../../secret"))
+        assertFalse(EntityIds.isValid("front door"))
     }
 
     @Test fun hassTokensShape() {

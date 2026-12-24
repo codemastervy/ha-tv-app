@@ -15,6 +15,8 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.webkit.CookieManager
+import android.webkit.WebStorage
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
@@ -70,8 +72,9 @@ class SetupActivity : ComponentActivity() {
         findViewById<Button>(R.id.test).setOnClickListener { testConnection() }
         findViewById<Button>(R.id.save).setOnClickListener { save() }
         findViewById<Button>(R.id.reset).setOnClickListener { reset() }
-        findViewById<Button>(R.id.pick_person).setOnClickListener { pick(person, "binary_sensor.", "Choose the person / doorbell sensor") }
-        findViewById<Button>(R.id.pick_camera).setOnClickListener { pick(camera, "camera.", "Choose the camera") }
+        findViewById<Button>(R.id.pick_person).setOnClickListener { pickSensors() }
+        findViewById<Button>(R.id.test_popup).setOnClickListener { testPopup() }
+        findViewById<Button>(R.id.pick_camera).setOnClickListener { pickCamera() }
 
         // Keyboard "Done" (✓ / Enter) closes the keyboard and moves on, so nobody gets stuck in a field.
         val doneMovesTo = mapOf(token to R.id.test, person to R.id.pick_person, camera to R.id.pick_camera,
@@ -150,24 +153,61 @@ class SetupActivity : ComponentActivity() {
     }
 
     /** Lists matching entities from HA so nobody has to type entity IDs with a remote. */
-    private fun pick(target: EditText, prefix: String, dialogTitle: String) {
+    private fun loadEntities(prefixes: List<String>, then: (List<EntityState>) -> Unit) {
         val base = baseUrl()
         checkUrl(base)?.let { return showStatus(false, it) }
         val t = typedOrSavedToken() ?: return showStatus(false, "Enter the URL and token first")
         showStatus(null, "Loading entities from Home Assistant…")
         HaOneShot.run(base, t, wantStates = true) { ok, msg, states ->
-            if (isFinishing) return@run
+            if (isFinishing || isDestroyed) return@run
             if (!ok || states == null) return@run showStatus(false, msg)
-            val list = states.filter { it.entityId.startsWith(prefix) }
+            val list = states.filter { s -> prefixes.any(s.entityId::startsWith) }
                 .sortedWith(compareBy<EntityState>({ !it.looksLikeDoorSensor }, { (it.friendlyName ?: it.entityId).lowercase() }))
-            if (list.isEmpty()) return@run showStatus(false, "No $prefix* entities found in Home Assistant")
+            if (list.isEmpty()) return@run showStatus(false, "No ${prefixes.joinToString(" or ") { "$it*" }} entities found in Home Assistant")
             showStatus(null, "")
-            val labels = list.map { "${it.friendlyName ?: it.entityId}\n${it.entityId}  ·  ${it.state}" }.toTypedArray()
-            AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle(dialogTitle)
-                .setItems(labels) { _, i -> target.setText(list[i].entityId); showStatus(true, "Selected ${list[i].entityId}") }
-                .setNegativeButton("Cancel", null)
-                .show()
+            then(list)
+        }
+    }
+
+    private fun label(e: EntityState) = "${e.friendlyName ?: e.entityId}\n${e.entityId}" +
+        if (DoorSensors.isButton(e.entityId)) "  ·  doorbell button" else "  ·  ${e.state}"
+
+    private fun pickCamera() = loadEntities(listOf("camera.")) { list ->
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Choose the camera")
+            .setItems(list.map(::label).toTypedArray()) { _, i ->
+                camera.setText(list[i].entityId); showStatus(true, "Selected ${list[i].entityId}")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** One or more: say a person sensor and the doorbell's button. */
+    private fun pickSensors() = loadEntities(listOf("binary_sensor.", "event.")) { list ->
+        val known = list.map { it.entityId }
+        val before = EntityIds.split(person.text.toString())
+        val chosen = known.map { it in before }.toBooleanArray()
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Choose the door sensors (one or more)")
+            .setMultiChoiceItems(list.map(::label).toTypedArray(), chosen) { _, i, on -> chosen[i] = on }
+            .setPositiveButton("Done") { _, _ ->
+                val ids = before.filter { it !in known } + known.filterIndexed { i, _ -> chosen[i] }
+                person.setText(ids.joinToString(", "))
+                showStatus(true, if (ids.isEmpty()) "No sensor: the door pop-up is off" else "Selected ${ids.joinToString(", ")}")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** Shows the real pop-up, so nobody has to walk to the door to see if it works. Uses what was saved. */
+    private fun testPopup() {
+        when {
+            !settings.hasToken || !settings.popup.enabled -> showStatus(false, "Choose a sensor and save first, then come back to test")
+            !Settings.canDrawOverlays(this) -> showStatus(false, "Overlay permission missing: see the message above")
+            else -> {
+                showStatus(null, "Showing the pop-up with the saved settings. Back closes it.")
+                DoorbellService.test(this)
+            }
         }
     }
 
@@ -184,8 +224,10 @@ class SetupActivity : ComponentActivity() {
         if (newToken.isEmpty() && !settings.hasToken) { token.requestFocus(); return showStatus(false, "Type a long-lived access token first") }
         val personId = person.text.toString().trim()
         val cameraId = camera.text.toString().trim()
-        if (personId.isNotEmpty() && !personId.contains('.')) return showStatus(false, "Sensor must be an entity ID like binary_sensor.front_door_person")
-        if (cameraId.isNotEmpty() && !cameraId.startsWith("camera.")) return showStatus(false, "Camera must be an entity ID starting with camera.")
+        EntityIds.split(personId).firstOrNull { !EntityIds.isValid(it) }?.let {
+            return showStatus(false, "\"$it\" isn't an entity ID like binary_sensor.front_door_person")
+        }
+        if (cameraId.isNotEmpty() && !(cameraId.startsWith("camera.") && EntityIds.isValid(cameraId))) return showStatus(false, "Camera must be an entity ID starting with camera.")
         val close = intField(autoClose, PopupConfig.DEFAULT_AUTO_CLOSE, PopupConfig.AUTO_CLOSE_RANGE, "Auto-close") ?: return
         val quietS = intField(quiet, PopupConfig.DEFAULT_QUIET, PopupConfig.QUIET_RANGE, "Quiet time") ?: return
 
@@ -207,6 +249,9 @@ class SetupActivity : ComponentActivity() {
         }
         resetArmedAt = 0
         settings.clearToken()
+        // The dashboard keeps its own copy of the token, as after a normal login. That has to go too.
+        WebStorage.getInstance().deleteAllData()
+        CookieManager.getInstance().removeAllCookies(null)
         DoorbellService.stop(this)
         refreshTokenState()
         showStatus(true, "Saved token wiped. The door pop-up is stopped.")

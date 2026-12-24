@@ -20,9 +20,11 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -39,7 +41,11 @@ class DoorOverlay(private val context: Context, private val onOpen: () -> Unit) 
     val isShowing get() = root != null
 
     fun show(baseUrl: String, titleText: String, autoCloseSeconds: Int, streamUrl: String?, placeholder: String) {
-        if (isShowing) return
+        if (isShowing) {                 // e.g. the doorbell was pressed while it was already up: stay longer
+            main.removeCallbacks(autoClose)
+            main.postDelayed(autoClose, autoCloseSeconds * 1000L)
+            return
+        }
         val shownAt = SystemClock.elapsedRealtime()
         val dp = context.resources.displayMetrics.density
         val screenW = if (Build.VERSION.SDK_INT >= 30) wm.currentWindowMetrics.bounds.width()
@@ -82,8 +88,16 @@ class DoorOverlay(private val context: Context, private val onOpen: () -> Unit) 
             isFocusable = false              // keys must stay with the frame, not the WebView
             isFocusableInTouchMode = false
             settings.javaScriptEnabled = true
-            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             settings.cacheMode = WebSettings.LOAD_NO_CACHE
+            webViewClient = object : WebViewClient() {
+                // Without this a crash of the web engine (often: out of memory) takes the whole app down.
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    L.w("Pop-up renderer gone; closing it")
+                    dismiss()
+                    return true
+                }
+            }
             if (BuildConfig.DEBUG) webChromeClient = object : WebChromeClient() {
                 // Debug builds log how long the first camera frame took (latency check).
                 override fun onConsoleMessage(m: ConsoleMessage): Boolean {
