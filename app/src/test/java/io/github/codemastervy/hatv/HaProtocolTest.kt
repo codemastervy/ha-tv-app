@@ -21,30 +21,30 @@ class HaProtocolTest {
         assertEquals("abc", o.getString("access_token"))
     }
 
-    @Test fun subscribeTriggerShape() {
-        val o = JSONObject(HaProtocol.subscribeTrigger(3, listOf("binary_sensor.door_person", "camera.door")))
+    @Test fun subscribeEntitiesShape() {
+        val o = JSONObject(HaProtocol.subscribeEntities(3, listOf("binary_sensor.door_person", "camera.door")))
         assertEquals(3, o.getInt("id"))
-        assertEquals("subscribe_trigger", o.getString("type"))
-        val trig = o.getJSONObject("trigger")
-        assertEquals("state", trig.getString("platform"))
-        assertEquals("binary_sensor.door_person", trig.getJSONArray("entity_id").getString(0))
+        assertEquals("subscribe_entities", o.getString("type"))
+        assertEquals("camera.door", o.getJSONArray("entity_ids").getString(1))
     }
 
-    @Test fun triggerEventGivesToState() {
-        val msg = """{"id":1,"type":"event","event":{"variables":{"trigger":{"id":"0","idx":"0","platform":"state",
-            "entity_id":"binary_sensor.door_person",
-            "from_state":{"entity_id":"binary_sensor.door_person","state":"off","attributes":{}},
-            "to_state":{"entity_id":"binary_sensor.door_person","state":"on","attributes":{"device_class":"occupancy"}}}},
-            "context":null}}"""
-        assertEquals(listOf(HaMessage.Trigger(1, EntityState("binary_sensor.door_person", "on", null, null, "occupancy"))), HaProtocol.parse(msg))
+    // Messages below are as Home Assistant 2026.2 sends them.
+    @Test fun firstEventHasEverything() {
+        val msg = """{"id":1,"type":"event","event":{"a":{
+            "binary_sensor.door_person":{"s":"off","a":{"friendly_name":"Door"},"c":"01K","lc":1766534400.1},
+            "camera.door":{"s":"idle","a":{"access_token":"tok123"},"c":"01K","lc":1766534400.1}}}}"""
+        assertEquals(listOf(HaMessage.Entities(1, false, listOf(
+            EntityUpdate("binary_sensor.door_person", "off", null), EntityUpdate("camera.door", "idle", "tok123")))),
+            HaProtocol.parse(msg).map { (it as HaMessage.Entities).copy(updates = it.updates.sortedBy(EntityUpdate::entityId)) })
     }
 
-    @Test fun cameraTokenAttribute() {
-        val msg = """{"id":1,"type":"event","event":{"variables":{"trigger":{"to_state":
-            {"entity_id":"camera.door","state":"streaming","attributes":{"access_token":"tok123","friendly_name":"Entry"}}}}}}"""
-        val t = HaProtocol.parse(msg).single() as HaMessage.Trigger
-        assertEquals("tok123", t.toState?.accessToken)
-        assertEquals("Entry", t.toState?.friendlyName)
+    @Test fun changesOnlyHaveWhatChanged() {
+        assertEquals(listOf(HaMessage.Entities(1, true, listOf(EntityUpdate("binary_sensor.door_person", "on", null)))),
+            HaProtocol.parse("""{"id":1,"type":"event","event":{"c":{"binary_sensor.door_person":{"+":{"s":"on","lc":1.5,"c":"01K"}}}}}"""))
+        assertEquals(listOf(HaMessage.Entities(1, true, listOf(EntityUpdate("camera.door", null, "new")))),
+            HaProtocol.parse("""{"id":1,"type":"event","event":{"c":{"camera.door":{"+":{"a":{"access_token":"new"},"lu":1.5}}}}}"""))
+        assertEquals(listOf(HaMessage.Entities(1, true, emptyList())),
+            HaProtocol.parse("""{"id":1,"type":"event","event":{"c":{"camera.door":{"-":{"a":["brand"]}}}}}"""))
     }
 
     @Test fun getStatesResult() {

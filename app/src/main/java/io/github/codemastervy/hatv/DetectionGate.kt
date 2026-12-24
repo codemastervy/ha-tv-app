@@ -38,6 +38,12 @@ class DetectionGate(var quietMs: Long = 60_000) {
         }
     }
 
+    /** The doorbell was pressed: always worth showing, and part of the current visit (or the start of one). */
+    fun onPress(nowMs: Long) {
+        inVisit = true
+        if (last != "on") { last = "off"; offSince = nowMs }
+    }
+
     /** Debug only: forget the current visit so the next "on" shows immediately. */
     fun reset() {
         inVisit = false
@@ -46,10 +52,41 @@ class DetectionGate(var quietMs: Long = 60_000) {
     }
 }
 
+/**
+ * Several sensors at one door. Someone is there while any of them is "on". A doorbell button (event.*) has the
+ * time of its last press as its state, so a new time means a press.
+ */
+class DoorSensors(private val gate: DetectionGate) {
+    private val states = mutableMapOf<String, String>()
+
+    /** @return true if the pop-up should show now. */
+    fun onStates(changed: Map<String, String>, live: Boolean, nowMs: Long): Boolean {
+        val (buttons, sensors) = changed.entries.partition { isButton(it.key) }
+        var pressed = false
+        for ((id, state) in buttons) {
+            if (state == "unavailable") continue            // comes back with the same old press time
+            val before = states.put(id, state)
+            // Only live: a press from while the TV was off is old news.
+            if (live && before != null && before != state && state != "unknown") pressed = true
+        }
+        var show = false
+        if (sensors.isNotEmpty()) {
+            sensors.forEach { (id, state) -> states[id] = state }
+            val all = states.filterKeys { !isButton(it) }.values
+            show = gate.onPersonState(if ("on" in all) "on" else if ("off" in all) "off" else all.first(), nowMs)
+        }
+        if (pressed) gate.onPress(nowMs)
+        return show || pressed
+    }
+
+    companion object {
+        fun isButton(entityId: String) = entityId.startsWith("event.")
+    }
+}
+
 /** Reconnect delays in seconds: 2, 4, 8, 16, 32, 60, 60, ... */
 class Backoff(private val minS: Long = 2, private val maxS: Long = 60) {
     private var current = minS
     fun next(): Long = current.also { current = (current * 2).coerceAtMost(maxS) }
     fun reset() { current = minS }
-    fun toMax() { current = maxS }
 }

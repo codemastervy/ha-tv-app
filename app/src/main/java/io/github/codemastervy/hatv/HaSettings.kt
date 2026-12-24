@@ -13,7 +13,9 @@ data class PopupConfig(
     val autoCloseSeconds: Int,
     val quietSeconds: Int,
 ) {
-    val enabled: Boolean get() = personEntity.isNotBlank()
+    /** [personEntity] may hold several, separated by commas or spaces. */
+    val sensors: List<String> get() = EntityIds.split(personEntity)
+    val enabled: Boolean get() = sensors.isNotEmpty()
 
     companion object {
         const val DEFAULT_TITLE = "Someone at the door"

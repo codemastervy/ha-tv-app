@@ -26,16 +26,17 @@ object Http {
 class HaConnection(
     private val baseUrl: String,
     private val token: String,
-    private val personEntity: String,
+    private val sensors: List<String>,
     private val cameraEntity: String,   // may be blank: pop-up without a picture
     private val listener: Listener,
 ) {
-    private val entities = listOf(personEntity, cameraEntity).filter { it.isNotBlank() }
+    private val entities = (sensors + cameraEntity).filter { it.isNotBlank() }
 
     interface Listener {
         fun onStatus(text: String)
-        fun onPersonState(state: String)
-        fun onCameraToken(accessToken: String?)
+        /** [live] = it changed just now; otherwise these are the states found on connecting. */
+        fun onSensorStates(states: Map<String, String>, live: Boolean)
+        fun onCameraToken(accessToken: String)
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -46,8 +47,7 @@ class HaConnection(
     private var running = false
     private var authed = false
     private var nextId = 1
-    private var triggerId = -1
-    private var statesId = -1
+    private var subscriptionId = -1
 
     fun start() { running = true; connect() }
 
@@ -122,32 +122,27 @@ class HaConnection(
                 backoff.reset()
                 L.i("Authenticated (HA ${msg.haVersion})")
                 listener.onStatus("Connected to Home Assistant")
-                // Subscribe first, then snapshot, so no change can fall between the two.
-                triggerId = nextId++
-                ws.send(HaProtocol.subscribeTrigger(triggerId, entities))
-                statesId = nextId++
-                ws.send(HaProtocol.getStates(statesId))
+                subscriptionId = nextId++
+                ws.send(HaProtocol.subscribeEntities(subscriptionId, entities))
             }
             is HaMessage.AuthInvalid -> {
                 L.w("Token rejected by Home Assistant: ${msg.message}")
+                // Don't try again: every attempt is a failed login in HA, which can end in this TV being banned.
+                // Saving the setup screen (or a TV restart) starts a new connection.
+                stop()
                 listener.onStatus("Token rejected - open HA TV setup")
-                backoff.toMax()
-                ws.close(1000, null)
             }
-            is HaMessage.Result -> when {
-                msg.id == statesId && msg.states != null ->
-                    msg.states.filter { it.entityId in entities }.forEach(::apply)
-                !msg.success -> L.w("HA error for request ${msg.id}: ${msg.error}")
+            is HaMessage.Result -> if (!msg.success) {
+                L.w("HA error for request ${msg.id}: ${msg.error}")
+                if (msg.id == subscriptionId) listener.onStatus("Home Assistant refused to share the sensor: ${msg.error}")
             }
-            is HaMessage.Trigger -> if (msg.id == triggerId) msg.toState?.let(::apply)
+            is HaMessage.Entities -> if (msg.id == subscriptionId) {
+                val states = msg.updates.filter { it.entityId in sensors && it.state != null }.associate { it.entityId to it.state!! }
+                msg.updates.firstOrNull { it.entityId == cameraEntity }?.accessToken?.let(listener::onCameraToken)
+                if (states.isNotEmpty()) listener.onSensorStates(states, msg.live)
+            }
             else -> Unit
         }
-    }
-
-    private fun apply(s: EntityState) = when (s.entityId) {
-        personEntity -> listener.onPersonState(s.state)
-        cameraEntity -> listener.onCameraToken(s.accessToken)
-        else -> Unit
     }
 }
 
