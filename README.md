@@ -124,10 +124,27 @@ Release build (what goes on GitHub Releases):
     ./gradlew assembleRelease
     # APK: app/build/outputs/apk/release/app-release.apk
 
-Release signing reads a properties file that lives outside the repo and is never committed:
-`~/.android-keys/hatv/signing.properties` (or `-Phatv.signing=/path/to/file`) with
-`storeFile`, `storePassword`, `keyAlias`, `keyPassword`. Without it the release APK is signed
-with the debug key (fine for your own TV, but it won't update over an official release; uninstall first).
+Without the release key the APK is signed with the debug key (fine for your own TV, but it won't
+update over an official release; uninstall first).
+
+### Releases
+
+Push a tag that matches `versionName` (for example `v1.0.1`) and
+`.github/workflows/release.yml` builds, signs and publishes `ha-tv.apk`. It needs these secrets in
+this repo (Settings > Secrets and variables > Actions):
+
+| Secret | Value |
+|---|---|
+| `HATV_KEYSTORE_BASE64` | the keystore file as text: `base64 -i ha-tv-release.jks` |
+| `HATV_STORE_PASSWORD` | the keystore password |
+| `HATV_KEY_ALIAS` | the key alias |
+| `HATV_KEY_PASSWORD` | the key password |
+
+GitHub never shows a secret again after you save it, so keep the passwords in a password manager too.
+
+To sign on your own computer, set `HATV_STORE_FILE`, `HATV_STORE_PASSWORD`, `HATV_KEY_ALIAS` and
+`HATV_KEY_PASSWORD`, or put `storeFile`, `storePassword`, `keyAlias` and `keyPassword` in
+`~/.android-keys/hatv/signing.properties` (or `-Phatv.signing=/path/to/file`). Never commit that file.
 
 Plain-HTTP policy: by default the app may use plain `http://` to any host, because every
 user's HA has a different LAN address (the app only ever talks to the URL you set). To lock
