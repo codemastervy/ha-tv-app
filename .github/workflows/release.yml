@@ -1,0 +1,66 @@
+name: Release
+
+# Pushing a tag such as v1.0.1 builds the APK, signs it with the release key and publishes it.
+# Needs four Actions secrets, see README.md > Releases: HATV_KEYSTORE_BASE64, HATV_STORE_PASSWORD,
+# HATV_KEY_ALIAS and HATV_KEY_PASSWORD.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Check the tag matches versionName
+        run: |
+          name=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          if [ "${GITHUB_REF_NAME#v}" != "$name" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match versionName $name in app/build.gradle.kts"; exit 1
+          fi
+
+      - name: Unit tests
+        run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Build the signed APK
+        env:
+          HATV_KEYSTORE_BASE64: ${{ secrets.HATV_KEYSTORE_BASE64 }}
+          HATV_STORE_PASSWORD: ${{ secrets.HATV_STORE_PASSWORD }}
+          HATV_KEY_ALIAS: ${{ secrets.HATV_KEY_ALIAS }}
+          HATV_KEY_PASSWORD: ${{ secrets.HATV_KEY_PASSWORD }}
+        run: |
+          for v in HATV_KEYSTORE_BASE64 HATV_STORE_PASSWORD HATV_KEY_ALIAS HATV_KEY_PASSWORD; do
+            [ -n "${!v}" ] || { echo "::error::The $v secret is missing. See README.md > Releases."; exit 1; }
+          done
+          export HATV_STORE_FILE="$RUNNER_TEMP/ha-tv-release.jks"
+          trap 'rm -f "$HATV_STORE_FILE"' EXIT
+          (umask 077; printf '%s' "$HATV_KEYSTORE_BASE64" | base64 --decode > "$HATV_STORE_FILE")
+          ./gradlew --no-daemon assembleRelease
+
+      # An APK signed with any other key can't update the app people already have.
+      - name: Check it is signed with the published key
+        env:
+          EXPECTED: 82798831c84904cb91db9201fd008c68b01aa3850c7e6b69c183ee63657231d8
+        run: |
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          "$apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk | tee certs.txt
+          grep -q "certificate SHA-256 digest: $EXPECTED$" certs.txt || { echo "::error::Signed with the wrong key"; exit 1; }
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk ha-tv.apk
+          gh release create "$GITHUB_REF_NAME" ha-tv.apk --title "HA TV $GITHUB_REF_NAME" --generate-notes
