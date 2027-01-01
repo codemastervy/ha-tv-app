@@ -53,14 +53,23 @@ val generateNsc = tasks.register<GenerateNetworkSecurityConfig>("generateNetwork
     hosts.set(cleartextHosts)
 }
 
-// Release signing: read from a properties file OUTSIDE the repo (never committed).
-// Default ~/.android-keys/hatv/signing.properties, or pass -Phatv.signing=/path/to/signing.properties
-// Keys: storeFile, storePassword, keyAlias, keyPassword
+// Release signing. Nothing secret lives in this repo. Each value comes from an environment variable
+// (GitHub Actions secrets, see .github/workflows/release.yml) or, on your own computer, from a properties file:
+// ~/.android-keys/hatv/signing.properties, or -Phatv.signing=/path/to/signing.properties
+// with the keys storeFile, storePassword, keyAlias, keyPassword.
 val signingFile = file((findProperty("hatv.signing") as String?)
     ?: "${System.getProperty("user.home")}/.android-keys/hatv/signing.properties")
-val releaseSigning: Properties? = signingFile.takeIf { it.isFile }?.let { f ->
-    Properties().apply { f.inputStream().use { load(it) } }
+val signingProps = Properties().apply {
+    if (signingFile.isFile) signingFile.inputStream().use { load(it) }
 }
+fun signingValue(env: String, key: String): String? =
+    (System.getenv(env) ?: signingProps.getProperty(key))?.takeIf { it.isNotBlank() }
+
+val signingStore = signingValue("HATV_STORE_FILE", "storeFile")
+val signingStorePassword = signingValue("HATV_STORE_PASSWORD", "storePassword")
+val signingKeyAlias = signingValue("HATV_KEY_ALIAS", "keyAlias")
+val signingKeyPassword = signingValue("HATV_KEY_PASSWORD", "keyPassword")
+val canSignRelease = listOf(signingStore, signingStorePassword, signingKeyAlias, signingKeyPassword).all { it != null }
 
 android {
     namespace = "io.github.codemastervy.hatv"
@@ -77,19 +86,19 @@ android {
     }
 
     signingConfigs {
-        if (releaseSigning != null) create("release") {
-            storeFile = file(releaseSigning.getProperty("storeFile"))
-            storePassword = releaseSigning.getProperty("storePassword")
-            keyAlias = releaseSigning.getProperty("keyAlias")
-            keyPassword = releaseSigning.getProperty("keyPassword")
+        if (canSignRelease) create("release") {
+            storeFile = file(signingStore!!)
+            storePassword = signingStorePassword
+            keyAlias = signingKeyAlias
+            keyPassword = signingKeyPassword
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = if (releaseSigning != null) signingConfigs.getByName("release") else {
-                logger.warn("HA TV: no release key found ($signingFile); release APK is signed with the DEBUG key")
+            signingConfig = if (canSignRelease) signingConfigs.getByName("release") else {
+                logger.warn("HA TV: release key or its passwords not found (HATV_* variables or $signingFile); release APK is signed with the DEBUG key")
                 signingConfigs.getByName("debug")
             }
         }
